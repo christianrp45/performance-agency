@@ -114,7 +114,8 @@ def _check_live_state(meta: MetaClient, p):
             raise ExecutionRefused(f"{a['object_id']} está '{live.get('status')}' na Meta: situação inesperada, consulte.")
 
 
-def _create_ads(cfg: ClientConfig, meta: MetaClient, adset_id: str, ads: list) -> list:
+def _create_ads(cfg: ClientConfig, meta: MetaClient, adset_id: str, ads: list, partial: dict = None,
+                whatsapp: bool = True) -> list:
     """Sobe a mídia e cria criativo + anúncio. Recusa se algum arquivo mudou depois da autorização."""
     for ad in ads:  # confere tudo antes de enviar qualquer coisa
         for key in ("file", "thumbnail"):
@@ -127,15 +128,17 @@ def _create_ads(cfg: ClientConfig, meta: MetaClient, adset_id: str, ads: list) -
             thumb = meta.upload_image(cfg.ad_account_id, cfg.folder / ad["thumbnail"])
             creative = meta.create_message_creative(cfg.ad_account_id, cfg.page_id, cfg.instagram_user_id, ad["name"],
                                                     ad["primary_text"], ad["headline"], ad.get("welcome_message", ""),
-                                                    image_hash=thumb, video_id=video_id)
+                                                    image_hash=thumb, video_id=video_id, whatsapp=whatsapp)
         else:
             img = meta.upload_image(cfg.ad_account_id, cfg.folder / ad["file"])
             creative = meta.create_message_creative(cfg.ad_account_id, cfg.page_id, cfg.instagram_user_id, ad["name"],
                                                     ad["primary_text"], ad["headline"], ad.get("welcome_message", ""),
-                                                    image_hash=img)
+                                                    image_hash=img, whatsapp=whatsapp)
         creative_id = creative.get("id", "<creative_id>")
         created.append({"name": ad["name"], "creative": creative,
                         "ad": meta.create_ad(cfg.ad_account_id, adset_id, ad["name"], creative_id)})
+        if partial is not None:
+            partial.setdefault("ads_created", []).append(ad["name"])
     return created
 
 
@@ -147,19 +150,35 @@ def execute(cfg: ClientConfig, proposal_id: str, meta: MetaClient = None, fetch=
 
     meta = meta or client_for(cfg)
     a = p.params
+    partial = {}  # o que já foi criado na Meta, para não duplicar se uma etapa seguinte falhar
     try:
         _check_live_state(meta, p)
         if p.operation == "meta.launch.create_paused":
-            camp = meta.create_campaign_paused(cfg.ad_account_id, a["campaign_name"], a.get("objective", "OUTCOME_ENGAGEMENT"))
-            camp_id = camp.get("id", "<campaign_id>")
+            if a.get("existing_campaign_id"):  # retomada: a campanha já foi criada numa tentativa anterior
+                camp_id = a["existing_campaign_id"]
+                live = meta.get(camp_id, "status,effective_status")
+                if not meta.dry_run and live.get("status") != "PAUSED":
+                    raise ExecutionRefused(f"A campanha {camp_id} não está pausada ({live.get('status')}). "
+                                           "Criar o conjunto agora liberaria gasto. Consulte antes.")
+                camp = {"id": camp_id, "reused": True}
+            else:
+                camp = meta.create_campaign_paused(cfg.ad_account_id, a["campaign_name"], a.get("objective", "OUTCOME_ENGAGEMENT"))
+                camp_id = camp.get("id", "<campaign_id>")
+            partial["campaign_id"] = camp_id
             adset = meta.create_adset(cfg.ad_account_id, camp_id, a["adset_name"], cfg.page_id,
                                       a["daily_budget_cents"], a["targeting"], status="ACTIVE",
                                       destination_type=a.get("destination_type", "MESSAGING_INSTAGRAM_DIRECT_MESSENGER_WHATSAPP"))
+            partial["adset_id"] = adset.get("id", "<adset_id>")
             result = {"campaign": camp, "adset": adset}
             if a.get("ads"):
-                result["ads"] = _create_ads(cfg, meta, adset.get("id", "<adset_id>"), a["ads"])
+                result["ads"] = _create_ads(cfg, meta, adset.get("id", "<adset_id>"), a["ads"], partial,
+                                            whatsapp="WHATSAPP" in a.get("destination_type", "WHATSAPP"))
         elif p.operation == "meta.ads.create":
-            result = {"ads": _create_ads(cfg, meta, a["object_id"], a["ads"])}
+            whatsapp = a.get("whatsapp")
+            if whatsapp is None:  # segue o destino do conjunto: sem WhatsApp no conjunto, sem botão de WhatsApp
+                dest = meta.get(a["object_id"], "destination_type").get("destination_type") or ""
+                whatsapp = "WHATSAPP" in dest if dest else True
+            result = {"ads": _create_ads(cfg, meta, a["object_id"], a["ads"], partial, whatsapp=whatsapp)}
         elif p.operation == "meta.adset.set_daily_budget":
             result = meta.set_daily_budget(a["object_id"], a["daily_budget_cents"])
         elif p.operation == "meta.object.set_status":
@@ -168,9 +187,12 @@ def execute(cfg: ClientConfig, proposal_id: str, meta: MetaClient = None, fetch=
             raise ExecutionRefused(f"Operação sem executor: {p.operation}")
     except MetaError as e:
         p.status = "falhou"
-        p.execution = {"at": time.time(), "erro": str(e), "dry_run": meta.dry_run}
+        p.execution = {"at": time.time(), "erro": str(e), "dry_run": meta.dry_run, "criado_antes_do_erro": partial}
         proposals.save(cfg, p)
-        proposals.audit(cfg, "falhou", p.id, {"erro": str(e)})
+        proposals.audit(cfg, "falhou", p.id, {"erro": str(e), "criado_antes_do_erro": partial})
+        if partial and not meta.dry_run:
+            raise MetaError(f"{e} | Já criado na Meta antes do erro (tudo PAUSADO, sem gasto): {partial}. "
+                            "Não repita a proposta inteira; continue a partir daí.") from None
         raise
 
     p.execution = {"at": time.time(), "dry_run": meta.dry_run, "result": result}

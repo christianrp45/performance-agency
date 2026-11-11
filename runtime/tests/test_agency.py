@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from performance_agency import config, executor, licet_gate, proposals  # noqa: E402
-from performance_agency.meta import MetaClient  # noqa: E402
+from performance_agency.meta import MetaClient, MetaError  # noqa: E402
 
 HASH = "a" * 64
 INTACT = lambda _cfg: {"status": "INTACT", "tampered": False, "records": 10}  # noqa: E731
@@ -48,6 +48,8 @@ class FakeMeta(MetaClient):
     def _call(self, method, path, params):
         self.calls.append((method, path, params))
         if method == "GET":
+            if path == "vid999" and path not in self.live:  # vídeo enviado no teste: já processado
+                return {"status": {"video_status": "ready"}}
             return self.live.get(path, {})
         if path.endswith("/adimages"):
             return {"images": {"f": {"hash": "imghash"}}}
@@ -372,3 +374,65 @@ class ReportTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResumeLaunchTests(unittest.TestCase):
+    """Retomada de lançamento: usa a campanha já criada (pausada) em vez de criar outra."""
+
+    def _run(self, live_status):
+        tmp = Path(tempfile.mkdtemp())
+        cfg = make_cfg(tmp, spend_approval="humano")
+        params = {"campaign_name": "C", "adset_name": "S", "daily_budget_cents": 1500,
+                  "targeting": {"geo_locations": {"countries": ["US"]}}, "existing_campaign_id": "555"}
+        p = proposals.create(cfg, "meta.launch.create_paused", params, "retomar", "teste", "")
+        executor.confirm(cfg, p.id, f"CONFIRMO {p.id}", "Teste")
+        meta = FakeMeta(live={"555": {"status": live_status}})
+        return meta, executor.execute(cfg, p.id, meta=meta)
+
+    def test_reuses_paused_campaign(self):
+        meta, (p, result) = self._run("PAUSED")
+        self.assertFalse(any(c[1].endswith("/campaigns") for c in meta.calls))
+        adset_call = [c for c in meta.calls if c[1].endswith("/adsets")][0]
+        self.assertEqual(adset_call[2]["campaign_id"], "555")
+        self.assertTrue(result["campaign"]["reused"])
+
+    def test_refuses_active_campaign(self):
+        with self.assertRaises(executor.ExecutionRefused):
+            self._run("ACTIVE")
+
+
+class VideoReadyTests(unittest.TestCase):
+    def test_waits_until_ready(self):
+        states = iter(["processing", "processing", "ready"])
+        meta = FakeMeta()
+        meta.get = lambda obj, fields: {"status": {"video_status": next(states)}}
+        slept = []
+        meta.wait_video_ready("v1", every=1, sleep=slept.append)
+        self.assertEqual(len(slept), 2)
+
+    def test_gives_up_after_timeout(self):
+        meta = FakeMeta()
+        meta.get = lambda obj, fields: {"status": {"video_status": "processing"}}
+        with self.assertRaises(MetaError):
+            meta.wait_video_ready("v1", timeout=3, every=1, sleep=lambda s: None)
+
+
+class AdsWhatsappFromAdsetTests(unittest.TestCase):
+    def test_no_whatsapp_button_when_adset_has_no_whatsapp(self):
+        tmp = Path(tempfile.mkdtemp())
+        cfg = make_cfg(tmp, instagram_user_id="333")
+        (tmp / "criativos").mkdir()
+        (tmp / "criativos" / "a.jpg").write_bytes(b"img")
+        params = {"object_id": "777", "campaign_id": "555", "campaign_paused_expected": True,
+                  "ads": [{"name": "A", "type": "image", "file": "criativos/a.jpg", "headline": "h",
+                           "primary_text": "t", "welcome_message": "w"}]}
+        p = proposals.create(cfg, "meta.ads.create", params, "ads", "teste", "")
+        executor.confirm(cfg, p.id, f"CONFIRMO {p.id}", "Teste")
+        meta = FakeMeta(live={"555": {"status": "PAUSED"},
+                              "777": {"destination_type": "MESSAGING_INSTAGRAM_DIRECT_MESSENGER"}})
+        executor.execute(cfg, p.id, meta=meta)
+        creative = [c for c in meta.calls if c[1].endswith("/adcreatives")][0][2]
+        types = [c["type"] for c in json.loads(creative["asset_feed_spec"])["call_to_actions"]] \
+            if isinstance(creative["asset_feed_spec"], str) else \
+            [c["type"] for c in creative["asset_feed_spec"]["call_to_actions"]]
+        self.assertNotIn("WHATSAPP_MESSAGE", types)

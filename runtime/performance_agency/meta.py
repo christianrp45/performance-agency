@@ -14,6 +14,16 @@ class MetaError(RuntimeError):
     pass
 
 
+def _describe(status: int, err: dict) -> str:
+    """Mensagem legível: a Meta põe a explicação útil em error_user_title/error_user_msg."""
+    msg = f"Meta {status}: {err.get('message', 'erro')} (code {err.get('code')}"
+    if err.get("error_subcode"):
+        msg += f", subcode {err['error_subcode']}"
+    msg += ")"
+    detail = " — ".join(x for x in (err.get("error_user_title"), err.get("error_user_msg")) if x)
+    return f"{msg}: {detail}" if detail else msg
+
+
 class MetaClient:
     def __init__(self, access_token: str, api_version: str = "v26.0", app_secret: str = "", dry_run: bool = True,
                  opener=None):
@@ -48,7 +58,7 @@ class MetaClient:
                 err = json.loads(e.read().decode("utf-8")).get("error", {})
             except Exception:
                 err = {}
-            raise MetaError(f"Meta {e.code}: {err.get('message', 'erro')} (code {err.get('code')})") from None
+            raise MetaError(_describe(e.code, err)) from None
 
     # ---- leitura (não precisa de aprovação) ----
     def insights(self, ad_account_id: str, date_preset: str = "last_7d", level: str = "ad") -> dict:
@@ -64,7 +74,9 @@ class MetaClient:
     # ---- escrita (só via executor, depois do portão LICET) ----
     def create_campaign_paused(self, ad_account_id: str, name: str, objective: str = "OUTCOME_ENGAGEMENT") -> dict:
         return self._call("POST", f"act_{ad_account_id}/campaigns",
-                          {"name": name, "objective": objective, "status": "PAUSED", "special_ad_categories": []})
+                          {"name": name, "objective": objective, "status": "PAUSED", "special_ad_categories": [],
+                           # obrigatório desde 2025 sem orçamento de campanha; False = cada conjunto usa só o seu orçamento
+                           "is_adset_budget_sharing_enabled": False})
 
     def create_adset(self, ad_account_id: str, campaign_id: str, name: str, page_id: str,
                      daily_budget_cents: int, targeting: dict, status: str = "PAUSED",
@@ -104,7 +116,7 @@ class MetaClient:
                 err = json.loads(e.read().decode("utf-8")).get("error", {})
             except Exception:
                 err = {}
-            raise MetaError(f"Meta {e.code}: {err.get('message', 'erro')} (code {err.get('code')})") from None
+            raise MetaError(_describe(e.code, err)) from None
 
     def upload_image(self, ad_account_id: str, file_path) -> str:
         """Devolve o image_hash."""
@@ -127,7 +139,25 @@ class MetaClient:
             return "dryrun_video_" + hashlib.sha256(str(file_path).encode()).hexdigest()[:12]
         if not res.get("id"):
             raise MetaError(f"Upload de vídeo sem id: {res}")
+        self.wait_video_ready(res["id"])
         return res["id"]
+
+    def wait_video_ready(self, video_id: str, timeout: float = 600, every: float = 10, sleep=None) -> None:
+        """A Meta processa o vídeo depois do upload; usar antes disso dá erro 1885252. Espera ficar 'ready'."""
+        import time
+        sleep = sleep or time.sleep
+        waited = 0.0
+        while True:
+            status = (self.get(video_id, "status").get("status") or {})
+            state = status.get("video_status")
+            if state == "ready":
+                return
+            if state == "error":
+                raise MetaError(f"A Meta não conseguiu processar o vídeo {video_id}: {status}")
+            if waited >= timeout:
+                raise MetaError(f"O vídeo {video_id} ainda está em processamento depois de {int(timeout)} s. Tente de novo mais tarde.")
+            sleep(every)
+            waited += every
 
     MULTIDESTINATION_CTAS = [
         {"type": "MESSAGE_PAGE", "value": {"app_destination": "MESSENGER", "link": "https://fb.com/messenger_doc/"}},
@@ -137,8 +167,10 @@ class MetaClient:
 
     def create_message_creative(self, ad_account_id: str, page_id: str, instagram_user_id: str, name: str,
                                 primary_text: str, headline: str, welcome_message: str,
-                                image_hash: str = "", video_id: str = "") -> dict:
-        """Criativo de anúncio que abre conversa (multidestino). Imagem: image_hash. Vídeo: video_id + capa."""
+                                image_hash: str = "", video_id: str = "", whatsapp: bool = True) -> dict:
+        """Criativo de anúncio que abre conversa (multidestino). Imagem: image_hash. Vídeo: video_id + capa.
+        whatsapp=False tira o botão do WhatsApp (Página sem WhatsApp vinculado)."""
+        ctas = [c for c in self.MULTIDESTINATION_CTAS if whatsapp or c["type"] != "WHATSAPP_MESSAGE"]
         cta = {"type": "MESSAGE_PAGE", "value": {"app_destination": "MESSENGER"}}
         if video_id:
             story = {"page_id": page_id, "instagram_user_id": instagram_user_id,
@@ -153,7 +185,7 @@ class MetaClient:
         return self._call("POST", f"act_{ad_account_id}/adcreatives", {
             "name": name, "object_story_spec": story,
             "asset_feed_spec": {"optimization_type": "DOF_MESSAGING_DESTINATION",
-                                "call_to_actions": self.MULTIDESTINATION_CTAS},
+                                "call_to_actions": ctas},
         })
 
     def create_ad(self, ad_account_id: str, adset_id: str, name: str, creative_id: str, status: str = "ACTIVE") -> dict:

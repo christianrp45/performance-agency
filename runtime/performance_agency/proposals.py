@@ -39,8 +39,11 @@ def assess(operation: str, params: dict, cfg_currency: str = "USD"):
                             "Anúncio novo divide a verba com os atuais e passa pela fase de aprendizado."]
     if operation == "meta.launch.create_paused":
         n = len(params.get("ads", []))
+        first = (f"Usa a campanha já criada {params['existing_campaign_id']} (conferida como PAUSADA antes) e cria o "
+                 "conjunto de anúncios: gasto zero até alguém ativar a campanha." if params.get("existing_campaign_id")
+                 else "Cria campanha PAUSADA e um conjunto de anúncios: gasto zero até alguém ativar a campanha.")
         return RISK_CONFIRM, [
-            "Cria campanha PAUSADA e um conjunto de anúncios: gasto zero até alguém ativar a campanha.",
+            first,
             *( [f"Sobe {n} criativo(s) e cria {n} anúncio(s) dentro do conjunto (também sem gastar até a ativação)."] if n else []),
             f"O conjunto nasce com orçamento de {params.get('daily_budget_cents', 0)/100:.2f} {cfg_currency}/dia, "
             "que só começa a valer quando a campanha for ativada (ativação exige autorização de gasto).",

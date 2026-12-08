@@ -452,7 +452,7 @@ class InstagramTests(unittest.TestCase):
 
     def _spec(self, **over):
         params = {"kind": "carousel", "goal": "engajamento", "files": ["criativos/a.jpg", "criativos/b.jpg"],
-                  "caption": "This was a tree. Comment below 👇"}
+                  "caption": "Which one is yours? Comment below 👇\nDM \"TABLE\" for price."}
         params.update(over)
         return params
 
@@ -468,8 +468,8 @@ class InstagramTests(unittest.TestCase):
 
     def test_goal_requires_matching_call_to_action(self):
         with self.assertRaises(proposals.PolicyError):
-            self._create(goal="seguidores", caption="Beautiful table.")
-        self._create(goal="seguidores", caption="Follow for the next one.")
+            self._create(goal="seguidores", caption="Like it?\nBeautiful table. DM us.")
+        self._create(goal="seguidores", caption="Want more?\nFollow for the next one. DM us.")
         with self.assertRaises(proposals.PolicyError):
             self._create(goal="vendas")
 
@@ -519,6 +519,13 @@ class InstagramTests(unittest.TestCase):
         with self.assertRaises(proposals.PolicyError):
             self._create(files=["criativos/ia/x.jpg", "criativos/ia/y.jpg"])
         self._create(files=["criativos/ia/x.jpg", "criativos/ia/y.jpg"], ai_generated=True)
+
+    def test_caption_must_open_with_question_and_convert(self):
+        with self.assertRaises(proposals.PolicyError):
+            self._create(caption="One solid trunk. Ten seats.\nComment below. DM us.")
+        with self.assertRaises(proposals.PolicyError):
+            self._create(caption="Which one is yours?\nComment below.")
+        self._create(caption="Which one is yours? 👇\nComment below. DM \"TABLE\" for price.")
 
     def test_refuses_when_public_file_differs(self):
         p = self._create()

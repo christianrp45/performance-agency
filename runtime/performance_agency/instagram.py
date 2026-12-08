@@ -25,6 +25,7 @@ GOALS = {
     "alcance": ("alcance de quem ainda não segue", ()),
 }
 # O que cada objetivo mede depois de publicado (métricas de mídia da API do Instagram).
+CONVERT_CALLS = ("dm ", "dm\"", "message us", "link in bio", "send us", "book ", "order ")
 GOAL_METRICS = {
     "engajamento": ["reach", "comments", "saved", "shares", "total_interactions"],
     "seguidores": ["reach", "follows", "profile_visits"],
@@ -71,6 +72,14 @@ def bind(cfg, params: dict):
     if calls and kind != "story" and not any(c in caption.lower() for c in calls):
         raise InstagramError(f"Objetivo '{goal}': a legenda precisa pedir isso ao público "
                              f"(ex.: {', '.join(c.strip() for c in calls[:3])}).")
+    if kind != "story":
+        first = caption.strip().splitlines()[0] if caption.strip() else ""
+        if "?" not in first:
+            raise InstagramError("A primeira linha da legenda (a única que aparece antes do 'mais') precisa ser uma "
+                                 "pergunta ao público, não uma descrição. Ex.: 'Which one is yours? 👇'.")
+        if not any(c in caption.lower() for c in CONVERT_CALLS):
+            raise InstagramError("A legenda precisa de uma chamada de conversão (ex.: 'DM \"TABLE\" for price', "
+                                 "'link in bio', 'message us').")
     if kind == "story" and caption:
         raise InstagramError("Story não tem legenda pela API.")
     if len(caption) > CAPTION_MAX:

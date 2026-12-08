@@ -143,7 +143,8 @@ def _create_ads(cfg: ClientConfig, meta: MetaClient, adset_id: str, ads: list, p
 
 
 def execute(cfg: ClientConfig, proposal_id: str, meta: MetaClient = None, fetch=licet_gate.fetch_ledger_record,
-            integrity=licet_gate.fetch_integrity):
+            integrity=licet_gate.fetch_integrity, download=None, sleep=None):
+    from . import instagram
     p = proposals.load(cfg, proposal_id)
     _check_authorization(cfg, p, fetch, integrity)
     proposals.check_policy(cfg, p.operation, p.params, p.params.get("from_daily_budget_cents", 0))
@@ -153,7 +154,18 @@ def execute(cfg: ClientConfig, proposal_id: str, meta: MetaClient = None, fetch=
     partial = {}  # o que já foi criado na Meta, para não duplicar se uma etapa seguinte falhar
     try:
         _check_live_state(meta, p)
-        if p.operation == "meta.launch.create_paused":
+        if p.operation == "instagram.publish":
+            q = meta.ig_publishing_quota(cfg.instagram_user_id)
+            total = (q.get("config") or {}).get("quota_total") or 0
+            if total and (q.get("quota_usage") or 0) >= total:
+                raise ExecutionRefused(f"Cota de publicações do Instagram nas últimas 24 h esgotada ({total}). Tente mais tarde.")
+            if not meta.dry_run:
+                try:
+                    instagram.verify(cfg, a, download or instagram.default_download)
+                except instagram.InstagramError as e:
+                    raise ExecutionRefused(str(e)) from None
+            result = instagram.publish(cfg, meta, a, partial, sleep=sleep or time.sleep)
+        elif p.operation == "meta.launch.create_paused":
             if a.get("existing_campaign_id"):  # retomada: a campanha já foi criada numa tentativa anterior
                 camp_id = a["existing_campaign_id"]
                 live = meta.get(camp_id, "status,effective_status")
@@ -195,6 +207,11 @@ def execute(cfg: ClientConfig, proposal_id: str, meta: MetaClient = None, fetch=
                             "Não repita a proposta inteira; continue a partir daí.") from None
         raise
 
+    if p.operation == "instagram.publish" and not meta.dry_run:
+        try:  # linha de base para medir seguidores ganhos depois
+            result["conta_no_momento"] = instagram.account_snapshot(meta, cfg.instagram_user_id)
+        except MetaError:
+            pass
     p.execution = {"at": time.time(), "dry_run": meta.dry_run, "result": result}
     # Simulação não consome a autorização: dá para repetir de verdade depois (com reverificação).
     p.status = "aprovada" if meta.dry_run else "executada"

@@ -436,3 +436,97 @@ class AdsWhatsappFromAdsetTests(unittest.TestCase):
             if isinstance(creative["asset_feed_spec"], str) else \
             [c["type"] for c in creative["asset_feed_spec"]["call_to_actions"]]
         self.assertNotIn("WHATSAPP_MESSAGE", types)
+
+
+class InstagramTests(unittest.TestCase):
+    """Publicação orgânica: arquivos presos por SHA-256, objetivo com chamada na legenda, conferência do
+    arquivo público e publicação em contêineres."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cfg = make_cfg(self.tmp, instagram_user_id="IG1", spend_approval="humano",
+                            instagram_media_base_url="https://site.test/ig", instagram_media_dir="site/ig")
+        (self.tmp / "criativos").mkdir()
+        for n in ("a.jpg", "b.jpg"):
+            (self.tmp / "criativos" / n).write_bytes(n.encode() * 50)
+
+    def _spec(self, **over):
+        params = {"kind": "carousel", "goal": "engajamento", "files": ["criativos/a.jpg", "criativos/b.jpg"],
+                  "caption": "This was a tree. Comment below 👇"}
+        params.update(over)
+        return params
+
+    def _create(self, **over):
+        return proposals.create(self.cfg, "instagram.publish", self._spec(**over), "post", "teste", "")
+
+    def test_binds_files_and_public_urls(self):
+        p = self._create()
+        f = p.params["files"][0]
+        self.assertEqual(len(f["sha256"]), 64)
+        self.assertTrue(f["url"].startswith("https://site.test/ig/" + f["sha256"][:12]))
+        self.assertEqual(p.risk, proposals.RISK_CONFIRM)
+
+    def test_goal_requires_matching_call_to_action(self):
+        with self.assertRaises(proposals.PolicyError):
+            self._create(goal="seguidores", caption="Beautiful table.")
+        self._create(goal="seguidores", caption="Follow for the next one.")
+        with self.assertRaises(proposals.PolicyError):
+            self._create(goal="vendas")
+
+    def test_refuses_file_outside_client_folder_and_non_jpeg(self):
+        outside = Path(tempfile.mkdtemp()) / "x.jpg"
+        outside.write_bytes(b"x")
+        with self.assertRaises(proposals.PolicyError):
+            self._create(files=[str(outside), "criativos/a.jpg"])
+        (self.tmp / "criativos" / "c.png").write_bytes(b"png")
+        with self.assertRaises(proposals.PolicyError):
+            self._create(files=["criativos/a.jpg", "criativos/c.png"])
+
+    def _execute(self, p, download):
+        executor.confirm(self.cfg, p.id, f"CONFIRMO {p.id}", "Teste")
+        meta = FakeMeta(live={"IG1/content_publishing_limit": {"data": [{"quota_usage": 1, "config": {"quota_total": 100}}]},
+                              "999": {"permalink": "https://instagram.com/p/x", "status_code": "FINISHED"},
+                              "IG1": {"username": "rwt", "followers_count": 411, "media_count": 31}})
+        return meta, executor.execute(self.cfg, p.id, meta=meta, download=download, sleep=lambda s: None)
+
+    def test_carousel_publishes_children_then_parent(self):
+        from performance_agency import instagram
+        p = self._create()
+        instagram.stage(self.cfg, p.params)
+        files = {f["url"]: (self.tmp / f["file"]).read_bytes() for f in p.params["files"]}
+        meta, (p2, result) = self._execute(p, lambda url: files[url])
+        posts = [c for c in meta.calls if c[0] == "POST"]
+        self.assertEqual([c[1] for c in posts], ["IG1/media", "IG1/media", "IG1/media", "IG1/media_publish"])
+        self.assertEqual(posts[2][2]["media_type"], "CAROUSEL")
+        self.assertEqual(p2.status, "executada")
+        self.assertEqual(result["conta_no_momento"]["followers"], 411)
+        self.assertTrue((self.tmp / "site" / "ig").exists())
+
+    def test_ai_label_goes_on_parent_container_only(self):
+        from performance_agency import instagram
+        p = self._create(ai_generated=True)
+        instagram.stage(self.cfg, p.params)
+        files = {f["url"]: (self.tmp / f["file"]).read_bytes() for f in p.params["files"]}
+        meta, (p2, _) = self._execute(p, lambda url: files[url])
+        posts = [c for c in meta.calls if c[0] == "POST"]
+        self.assertNotIn("is_ai_generated", posts[0][2])
+        self.assertEqual(posts[2][2]["is_ai_generated"], "true")
+
+    def test_files_from_ai_folder_require_ai_label(self):
+        (self.tmp / "criativos" / "ia").mkdir()
+        for n in ("x.jpg", "y.jpg"):
+            (self.tmp / "criativos" / "ia" / n).write_bytes(n.encode() * 50)
+        with self.assertRaises(proposals.PolicyError):
+            self._create(files=["criativos/ia/x.jpg", "criativos/ia/y.jpg"])
+        self._create(files=["criativos/ia/x.jpg", "criativos/ia/y.jpg"], ai_generated=True)
+
+    def test_refuses_when_public_file_differs(self):
+        p = self._create()
+        with self.assertRaises(executor.ExecutionRefused):
+            self._execute(p, lambda url: b"outra imagem")
+
+    def test_refuses_when_local_file_changed(self):
+        p = self._create()
+        (self.tmp / "criativos" / "a.jpg").write_bytes(b"mudou")
+        with self.assertRaises(executor.ExecutionRefused):
+            self._execute(p, lambda url: b"")

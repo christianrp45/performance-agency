@@ -200,3 +200,44 @@ class MetaClient:
         if status not in ("PAUSED", "ACTIVE"):
             raise MetaError("Status permitido: PAUSED ou ACTIVE (apagar não é permitido).")
         return self._call("POST", object_id, {"status": status})
+
+    # ---- Instagram orgânico (só via executor, depois da autorização humana) ----
+    def ig_publishing_quota(self, ig_id: str) -> dict:
+        if self.dry_run:
+            return {"quota_usage": 0, "config": {"quota_total": 100}}
+        data = self._call("GET", f"{ig_id}/content_publishing_limit", {"fields": "quota_usage,config"}).get("data") or [{}]
+        return data[0]
+
+    def ig_create_container(self, ig_id: str, params: dict) -> dict:
+        return self._call("POST", f"{ig_id}/media", params)
+
+    def ig_wait_container(self, container_id: str, timeout: float = 600, every: float = 10, sleep=None) -> None:
+        """Vídeo (Reel/Story) é processado pelo Instagram antes de poder publicar."""
+        import time
+        if self.dry_run:
+            return
+        sleep = sleep or time.sleep
+        waited = 0.0
+        while True:
+            st = self.get(container_id, "status_code").get("status_code")
+            if st == "FINISHED":
+                return
+            if st in ("ERROR", "EXPIRED"):
+                raise MetaError(f"O Instagram não conseguiu processar a mídia ({st}).")
+            if waited >= timeout:
+                raise MetaError(f"A mídia ainda está em processamento depois de {int(timeout)} s. Tente executar de novo mais tarde.")
+            sleep(every)
+            waited += every
+
+    def ig_publish(self, ig_id: str, creation_id: str) -> dict:
+        return self._call("POST", f"{ig_id}/media_publish", {"creation_id": creation_id})
+
+    def ig_permalink(self, media_id: str) -> str:
+        return self.get(media_id, "permalink").get("permalink", "")
+
+    def ig_media_metric(self, media_id: str, metric: str):
+        d = (self._call("GET", f"{media_id}/insights", {"metric": metric}).get("data") or [{}])[0]
+        if "total_value" in d:
+            return d["total_value"].get("value")
+        vals = d.get("values") or [{}]
+        return vals[0].get("value")

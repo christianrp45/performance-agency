@@ -22,6 +22,7 @@ OPERATIONS = {
     "meta.adset.set_daily_budget": "mudar orçamento diário do conjunto",
     "meta.object.set_status": "pausar ou ativar campanha/conjunto/anúncio",
     "meta.ads.create": "criar anúncios (imagem/vídeo) num conjunto existente",
+    "instagram.publish": "publicar no Instagram (post, carrossel, Reel ou Story), sem gasto",
 }
 MONEY_OPERATIONS = {"meta.adset.set_daily_budget", "meta.object.set_status"}
 RISK_LICET = "libera_gasto"
@@ -30,6 +31,9 @@ RISK_CONFIRM = "altera_conta"
 
 def assess(operation: str, params: dict, cfg_currency: str = "USD"):
     """Devolve (nível de risco, lista de impactos em linguagem simples)."""
+    if operation == "instagram.publish":
+        from . import instagram
+        return RISK_CONFIRM, instagram.impact(params, params.get("username", ""))
     if operation == "meta.ads.create":
         n = len(params.get("ads", []))
         if params.get("campaign_paused_expected"):
@@ -99,6 +103,8 @@ class Proposal:
         return f"{self.id} | {self.summary} | sha256:{self.digest[:16]}"
 
     def licet_target(self, cfg: ClientConfig) -> str:
+        if self.operation == "instagram.publish":
+            return f"instagram:{cfg.instagram_user_id}:new"
         obj = self.params.get("object_id") or self.params.get("campaign_id") or "new"
         return f"meta:act_{cfg.ad_account_id}:{obj}"
 
@@ -116,6 +122,10 @@ def _next_id(cfg: ClientConfig) -> str:
 def check_policy(cfg: ClientConfig, operation: str, params: dict, current_daily_cents: int = 0):
     if operation not in OPERATIONS:
         raise PolicyError(f"Operação não permitida: {operation}")
+    if operation == "instagram.publish":
+        if not cfg.instagram_user_id:
+            raise PolicyError("ID da conta do Instagram não configurado (instagram_user_id MISSING).")
+        return
     if not cfg.ad_account_id or not cfg.page_id:
         raise PolicyError("Conta de anúncios ou Página não configuradas (MISSING) em agencia/config.json.")
     cap = int(cfg.limits.get("max_daily_budget_cents") or 0)
@@ -158,6 +168,12 @@ def _bind_ad_files(cfg: ClientConfig, params: dict):
 def create(cfg: ClientConfig, operation: str, params: dict, summary: str, reason: str, rollback: str,
            daily_spend_delta_cents: int = 0, current_daily_cents: int = 0) -> Proposal:
     check_policy(cfg, operation, params, current_daily_cents)
+    if operation == "instagram.publish":
+        from . import instagram
+        try:
+            instagram.bind(cfg, params)
+        except instagram.InstagramError as e:
+            raise PolicyError(str(e)) from None
     if params.get("ads"):
         if not cfg.instagram_user_id:
             raise PolicyError("ID da conta do Instagram não configurado (instagram_user_id MISSING) em agencia/config.json.")

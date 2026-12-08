@@ -6,6 +6,9 @@ Comandos:
   status                              mostra configuração (sem segredos) e propostas
   propor-lancamento <spec.json>       cria proposta: campanha PAUSADA + conjunto (não gasta até ativar)
   propor-anuncios <spec.json>         cria proposta: novos anúncios num conjunto existente
+  propor-instagram <spec.json>        cria proposta: publicar no Instagram (post, carrossel, Reel, Story) com
+                                      objetivo (engajamento, seguidores, alcance); copia a mídia p/ a pasta pública
+  medir-instagram                     seguidores da conta + métricas de cada post publicado, conforme o objetivo
   propor-orcamento <adset_id> <atual_usd> <novo_usd> <motivo>
   propor-status <object_id> <PAUSED|ACTIVE> <motivo>
   aprovar <proposta> <intent_hash>    verifica a autorização no ledger LICET e aprova
@@ -72,6 +75,30 @@ def main(argv=None):
                              spec.get("rollback", "Campanha nasce pausada; para desfazer, arquive-a no Gerenciador."))
         print(f"Proposta {p.id} criada: {p.summary}")
         show_request(cfg, p)
+        return 0
+
+    if cmd == "propor-instagram":
+        from . import instagram
+        spec = json.loads(Path(args[0]).read_text(encoding="utf-8"))
+        p = proposals.create(cfg, "instagram.publish", spec["params"], spec["summary"], spec.get("reason", ""),
+                             spec.get("rollback", "Apagar o post pelo app do Instagram."))
+        copied = instagram.stage(cfg, p.params)
+        print(f"Proposta {p.id} criada: {p.summary}")
+        print(f"Mídia copiada para a pasta pública ({len(copied)} arquivo(s)). Publique o site antes de executar.")
+        for f in p.params["files"]:
+            print(f"  {f['url']}")
+        show_request(cfg, p)
+        return 0
+
+    if cmd == "medir-instagram":
+        from . import instagram
+        meta = executor.client_for(cfg)
+        print(instagram.account_snapshot(meta, cfg.instagram_user_id))
+        for p in proposals.list_all(cfg):
+            if p.operation == "instagram.publish" and p.status == "executada":
+                r = p.execution.get("result", {})
+                m = instagram.measure(meta, r.get("media_id", ""), p.params.get("goal", ""), p.params.get("kind", ""))
+                print(f"- {p.id} [{p.params.get('goal')}] {r.get('permalink', '')}: {m}")
         return 0
 
     if cmd == "propor-anuncios":

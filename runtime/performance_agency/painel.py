@@ -173,8 +173,17 @@ def make_handler(folder: Path, token: str, demo: bool, port: int = 8780):
                     if not name.endswith(".json") or name == "config.json" or not spec_path.exists():
                         return self._json(400, {"erro": "plano não encontrado"})
                     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-                    op = "meta.ads.create" if "object_id" in spec["params"] and "ads" in spec["params"] else "meta.launch.create_paused"
-                    p = proposals.create(cfg, op, spec["params"], spec["summary"], spec["reason"], spec.get("rollback", ""))
+                    if "kind" in spec["params"]:
+                        op = "instagram.publish"
+                    elif "object_id" in spec["params"] and "ads" in spec["params"]:
+                        op = "meta.ads.create"
+                    else:
+                        op = "meta.launch.create_paused"
+                    p = proposals.create(cfg, op, spec["params"], spec["summary"], spec.get("reason", ""), spec.get("rollback", ""))
+                    if op == "instagram.publish":
+                        from . import instagram
+                        instagram.stage(cfg, p.params)
+                        return self._json(200, {"ok": True, "msg": f"Proposta {p.id} criada. Publique o site antes de executar."})
                     return self._json(200, {"ok": True, "msg": f"Proposta {p.id} criada."})
                 return self._json(404, {"erro": "não encontrado"})
             except (proposals.PolicyError, executor.ExecutionRefused, KeyError, FileNotFoundError, ValueError) as e:

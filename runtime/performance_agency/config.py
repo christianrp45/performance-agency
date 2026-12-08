@@ -42,6 +42,8 @@ class ClientConfig:
     spend_approval: str = DEFAULTS["spend_approval"]
     dry_run: bool = DEFAULTS["dry_run"]
     limits: dict = field(default_factory=lambda: dict(DEFAULTS["limits"]))
+    instagram_media_base_url: str = ""   # endereço público onde ficam as mídias a publicar (https)
+    instagram_media_dir: str = ""        # pasta, dentro da pasta do cliente, publicada nesse endereço
 
     @property
     def agency_dir(self) -> Path:
